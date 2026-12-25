@@ -22,8 +22,11 @@
   progress { width:100%; height:8px; accent-color:var(--accent); margin:8px 0; }
   ul { list-style:none; margin:0; padding:0; }
   li { display:flex; align-items:center; border-top:1px solid var(--line); }
-  li label { flex:1; min-width:0; display:flex; align-items:center; gap:12px; padding:10px 0; cursor:pointer; }
+  li label { display:flex; align-items:center; min-height:44px; padding-right:12px; cursor:pointer; }
+  button.open { flex:1; min-width:0; min-height:44px; display:flex; align-items:center; gap:8px; border:0; padding:8px 0; color:inherit; text-align:left; white-space:normal; }
+  button.open::after { content:'›'; color:var(--sub); font-size:20px; }
   li span { flex:1; min-width:0; overflow-wrap:anywhere; }
+  li small { color:var(--sub); font-size:13px; white-space:nowrap; }
   li time { color:var(--sub); font-size:13px; }
   li.done span { color:var(--sub); text-decoration:line-through; }
   input[type=checkbox] { width:20px; height:20px; flex:none; accent-color:var(--accent); }
@@ -37,6 +40,18 @@
   summary { cursor:pointer; padding:8px 0; }
   details form { flex-direction:column; color:var(--text); font-size:16px; }
   .actions { display:flex; gap:8px; margin-top:12px; }
+  dialog { width:min(560px, calc(100vw - 24px)); max-height:calc(100dvh - 48px); overflow:auto; padding:16px; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  dialog::backdrop { background:rgba(0,0,0,.45); }
+  dialog h3 { font-size:15px; margin:16px 0 8px; }
+  textarea { display:block; width:100%; min-height:140px; resize:vertical; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .file { display:flex; align-items:center; gap:8px; border-top:1px solid var(--line); }
+  .file button.name { flex:1; min-width:0; min-height:56px; display:flex; align-items:center; gap:12px; border:0; padding:4px 0; color:inherit; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+  .file img { width:48px; height:48px; flex:none; object-fit:cover; border-radius:6px; background:var(--bg); }
+  .file span { min-width:0; }
+  .foot { display:flex; justify-content:space-between; margin-top:20px; }
+  #viewer { width:auto; max-width:calc(100vw - 16px); padding:8px; }
+  #viewer img { display:block; max-width:100%; max-height:calc(100dvh - 100px); margin:auto; }
+  #viewer button { display:block; margin:8px 0 0 auto; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -61,6 +76,19 @@
     </div>
   </details>
 </main>
+<dialog id="detail" aria-labelledby="dTitle">
+  <div class="head"><h2 id="dTitle"></h2><button id="dClose" type="button">닫기</button></div>
+  <h3><label for="dNote">메모</label></h3>
+  <textarea id="dNote" placeholder="세부사항, 헷갈린 점 등"></textarea>
+  <h3>파일</h3>
+  <div id="dFiles"></div>
+  <div class="foot">
+    <button id="dAdd" type="button">사진·파일 추가</button>
+    <button id="dDelete" type="button">할 일 삭제</button>
+  </div>
+  <input id="dInput" type="file" multiple hidden>
+</dialog>
+<dialog id="viewer" aria-label="사진 보기"><img id="vImg" alt=""><button id="vClose" type="button">닫기</button></dialog>
 <script>
 const KEY = 'study-progress-v2', OLD_KEY = 'study-progress-v1', CFG_KEY = 'study-progress-sync';
 const FILE = 'progress.json';
@@ -74,6 +102,7 @@ function write(key, value) {
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
 
 // 과목과 할 일을 모두 한 행으로 저장: { id, parent, text, done, del, c: 생성 시각, t: 수정 시각 }
+// 메모와 첨부 파일도 할 일을 parent로 하는 행: id가 '할일id:note' 또는 '난수:file' (text는 메모 내용 / 파일 이름)
 // 기기끼리 합칠 때는 행마다 t가 더 최신인 쪽을 사용
 let rows = new Map((read(KEY) || []).map(r => [r.id, r]));
 let cfg = read(CFG_KEY);
@@ -112,18 +141,25 @@ function today() {
 const childrenOf = parent => [...rows.values()].filter(r => r.parent === parent && !r.del).sort((a, b) => a.c - b.c);
 
 let timer;
-function changed() {
+function changed(delay = 1200) {
   write(KEY, [...rows.values()]);
   render();
   if (!cfg) return;
   setStatus('저장 대기 중');
   clearTimeout(timer);
-  timer = setTimeout(sync, 1200);
+  timer = setTimeout(sync, delay);
+}
+
+// 안에 있는 할 일, 메모, 파일까지 함께 삭제
+function remove(id) {
+  for (const child of childrenOf(id)) remove(child.id);
+  edit(id, { del: true });
+  if (isFile(id)) dbPut({ id, state: 'remove' }).catch(() => {});
 }
 
 function delButton(name, message, id) {
   const b = el('button', { type: 'button', className: 'del', textContent: '×', onclick: () => {
-    if (confirm(message)) { edit(id, { del: true }); changed(); }
+    if (confirm(message)) { remove(id); changed(); }
   } });
   b.setAttribute('aria-label', name + ' 삭제');
   return b;
@@ -138,10 +174,11 @@ function render() {
         el('input', { type: 'checkbox', checked: !!item.done, onchange: e => {
           edit(item.id, { done: e.target.checked ? today() : null });
           changed();
-        } }),
+        }, ariaLabel: item.text + ' 완료' })),
+      el('button', { type: 'button', className: 'open', onclick: () => openDetail(item.id) },
         el('span', { textContent: item.text }),
-        el('time', { textContent: item.done || '' })),
-      delButton(item.text, `"${item.text}" 항목을 삭제할까요?`, item.id)));
+        el('small', { textContent: summary(item.id) }),
+        el('time', { textContent: item.done || '' }))));
 
     const input = el('input', { type: 'text', placeholder: '할 일 추가', required: true,
       value: drafts[subject.id] || '', oninput: e => { drafts[subject.id] = e.target.value; } });
@@ -166,6 +203,7 @@ function render() {
         delButton(subject.text, `"${subject.text}"과 안의 항목을 모두 삭제할까요?`, subject.id)),
       bar, el('ul', {}, ...lines), form);
   }));
+  refreshDetail();
   if (focused) document.querySelector(`input[data-subject="${CSS.escape(focused)}"]`)?.focus();
 }
 
@@ -178,6 +216,151 @@ $('addSubject').onsubmit = e => {
   changed();
 };
 
+/* ---------- 첨부 파일 (이 기기의 IndexedDB) ---------- */
+// 저장 형태: { id, blob, state }  state: 'upload' 올릴 예정, 'remove' 지울 예정, 'ok' 저장소에 있음
+const MAX_FILE = 25 * 1024 * 1024;
+const isFile = id => id.endsWith(':file');
+let dbPromise;
+function db(mode, run) {
+  dbPromise ||= new Promise((resolve, reject) => {
+    const q = indexedDB.open('study-progress', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('files', { keyPath: 'id' });
+    q.onsuccess = () => resolve(q.result);
+    q.onerror = () => { dbPromise = null; reject(q.error); };
+  });
+  return dbPromise.then(d => new Promise((resolve, reject) => {
+    const tx = d.transaction('files', mode), q = run(tx.objectStore('files'));
+    tx.oncomplete = () => resolve(q.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  }));
+}
+const dbGet = id => db('readonly', s => s.get(id));
+const dbAll = () => db('readonly', s => s.getAll());
+const dbPut = value => db('readwrite', s => s.put(value));
+const dbDelete = id => db('readwrite', s => s.delete(id));
+
+const extOf = name => (name.match(/\.([a-z0-9]{1,8})$/i)?.[1] || 'bin').toLowerCase();
+const IMAGE = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', heic: 'image/heic' };
+const pathOf = row => `/contents/files/${row.id.split(':')[0]}.${extOf(row.text)}`;
+
+// 큰 사진과 HEIC는 JPEG로 줄임. 변환할 수 없으면 원본 그대로 사용
+async function shrink(file) {
+  const ext = extOf(file.name), heic = ext === 'heic' || ext === 'heif';
+  if (!heic && !(['jpg', 'jpeg', 'png', 'webp'].includes(ext) && file.size > 1.5e6)) return file;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = el('canvas', { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85));
+    if (!blob || (!heic && blob.size >= file.size)) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch { return file; }
+  finally { URL.revokeObjectURL(url); }
+}
+
+async function load(row) {
+  const saved = await dbGet(row.id).catch(() => null);
+  if (saved?.blob) return saved.blob;
+  if (!cfg) throw new Error('동기화를 연결하면 볼 수 있음');
+  const res = await api(pathOf(row), { accept: 'application/vnd.github.raw+json' });
+  if (res.status === 404) throw new Error('추가한 기기에서 아직 올리지 않음');
+  if (!res.ok) throw new Error(explain(res.status));
+  const blob = new Blob([await res.arrayBuffer()], { type: IMAGE[extOf(row.text)] || 'application/octet-stream' });
+  dbPut({ id: row.id, blob, state: 'ok' }).catch(() => {});
+  return blob;
+}
+
+/* ---------- 할 일 세부 화면 ---------- */
+let openId = null, shownFiles = '';
+const urls = new Map();
+const noteOf = id => rows.get(id + ':note')?.text || '';
+const filesOf = id => childrenOf(id).filter(r => isFile(r.id));
+function summary(id) {
+  const n = filesOf(id).length;
+  return [noteOf(id) && '메모', n && `파일 ${n}`].filter(Boolean).join(' · ');
+}
+
+function openDetail(id) {
+  openId = id;
+  shownFiles = '';
+  $('dNote').value = noteOf(id);
+  refreshDetail();
+  $('detail').showModal();
+}
+
+function refreshDetail() {
+  if (!openId) return;
+  const item = rows.get(openId);
+  if (!item || item.del) return $('detail').close();
+  $('dTitle').textContent = item.text;
+  if (document.activeElement !== $('dNote')) $('dNote').value = noteOf(openId);
+  const files = filesOf(openId), key = openId + files.map(f => f.id).join();
+  if (key === shownFiles) return;
+  shownFiles = key;
+  $('dFiles').replaceChildren(...files.map(fileRow));
+}
+
+function fileRow(row) {
+  const isImage = extOf(row.text) in IMAGE;
+  const label = el('span', { textContent: row.text }), button = el('button', { type: 'button', className: 'name' }, label);
+  const getUrl = async () => {
+    if (!urls.has(row.id)) urls.set(row.id, URL.createObjectURL(await load(row)));
+    return urls.get(row.id);
+  };
+  const fail = e => { label.textContent = `${row.text} (${e instanceof TypeError ? '오프라인' : e.message})`; };
+  if (isImage) {
+    const img = el('img', { alt: '' });
+    button.prepend(img);
+    getUrl().then(u => { img.src = u; }, fail);
+  }
+  button.onclick = async () => {
+    try {
+      label.textContent = row.text;
+      const url = await getUrl();
+      if (isImage) { $('vImg').src = url; $('vImg').alt = row.text; $('viewer').showModal(); }
+      else el('a', { href: url, download: row.text }).click();
+    } catch (e) { fail(e); }
+  };
+  return el('div', { className: 'file' }, button, delButton(row.text, `"${row.text}" 파일을 삭제할까요?`, row.id));
+}
+
+$('dNote').oninput = e => {
+  const id = openId + ':note', text = e.target.value;
+  if (rows.has(id)) edit(id, { text, del: false });
+  else { const t = stamp(); rows.set(id, { id, parent: openId, text, done: null, del: false, c: t, t }); }
+  changed(3000);
+};
+$('dAdd').onclick = () => $('dInput').click();
+$('dInput').onchange = async e => {
+  const target = openId, picked = [...e.target.files];
+  e.target.value = '';
+  $('dAdd').disabled = true;
+  for (const original of picked) {
+    const file = await shrink(original);
+    if (file.size > MAX_FILE) { alert(`"${file.name}"은 25MB보다 커서 추가할 수 없습니다.`); continue; }
+    const t = stamp(), id = newId() + ':file';
+    try { await dbPut({ id, blob: file, state: 'upload' }); }
+    catch { alert(`"${file.name}"을 이 기기에 저장하지 못했습니다.`); continue; }
+    rows.set(id, { id, parent: target, text: file.name.normalize('NFC'), done: null, del: false, c: t, t });
+    changed();
+  }
+  $('dAdd').disabled = false;
+};
+$('dDelete').onclick = () => {
+  const item = rows.get(openId);
+  if (confirm(`"${item.text}"과 안의 메모, 파일을 모두 삭제할까요?`)) { remove(openId); changed(); }
+};
+$('dClose').onclick = () => $('detail').close();
+$('detail').onclose = () => { openId = null; };
+$('vClose').onclick = () => $('viewer').close();
+
 /* ---------- GitHub 동기화 ---------- */
 const setStatus = text => { $('status').textContent = text; };
 
@@ -187,10 +370,10 @@ function showConnection() {
   if (!cfg) setStatus('연결 안 됨 (이 기기에만 저장)');
 }
 
-function api(path, options = {}, c = cfg) {
+function api(path, { accept = 'application/vnd.github.object+json', ...options } = {}, c = cfg) {
   return fetch(`https://api.github.com/repos/${c.repo}${path}`, {
     ...options, cache: 'no-store',
-    headers: { Authorization: `Bearer ${c.token}`, Accept: 'application/vnd.github+json' },
+    headers: { Authorization: `Bearer ${c.token}`, Accept: accept },
   });
 }
 function encode(text) {
@@ -209,6 +392,39 @@ function explain(status) {
   return `GitHub 오류 ${status}`;
 }
 
+const toBase64 = blob => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result.slice(r.result.indexOf(',') + 1));
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
+// 이 기기에서 추가하거나 삭제한 첨부 파일을 저장소에 반영
+async function syncFiles() {
+  const jobs = (await dbAll()).filter(f => f.state !== 'ok');
+  for (const [i, job] of jobs.entries()) {
+    const row = rows.get(job.id);
+    if (!row) continue;
+    if (!cfg) return;
+    setStatus(`파일 동기화 중 (${i + 1}/${jobs.length})`);
+    const removing = row.del || job.state === 'remove';
+    const content = removing ? null : await toBase64(job.blob);
+    for (let attempt = 0; ; attempt++) {
+      const found = await api(pathOf(row));
+      if (!found.ok && found.status !== 404) throw new Error(explain(found.status));
+      if (found.ok !== removing) break; // 이미 원하는 상태
+      const res = await api(pathOf(row), removing
+        ? { method: 'DELETE', body: JSON.stringify({ message: '파일 삭제', sha: (await found.json()).sha }) }
+        : { method: 'PUT', body: JSON.stringify({ message: '파일 추가', content }) });
+      if (res.ok) break;
+      if ((res.status === 409 || res.status === 422) && attempt < 4) continue;
+      throw new Error(`파일 "${row.text}": ${explain(res.status)}`);
+    }
+    if (removing) await dbDelete(job.id);
+    else if (!rows.get(job.id).del) await dbPut({ ...job, state: 'ok' });
+  }
+}
+
 let running = false, again = false;
 async function sync() {
   if (!cfg) return;
@@ -223,7 +439,13 @@ async function sync() {
       if (res.ok) {
         const body = await res.json();
         sha = body.sha;
-        remote = new Map(JSON.parse(decode(body.content)).map(r => [r.id, r]));
+        let content = body.content;
+        if (!content) { // 1MB가 넘으면 내용이 비어서 오므로 따로 받음
+          const big = await api(`/git/blobs/${sha}`, { accept: 'application/vnd.github+json' });
+          if (!big.ok) throw new Error(explain(big.status));
+          content = (await big.json()).content;
+        }
+        remote = new Map(JSON.parse(decode(content)).map(r => [r.id, r]));
       } else if (res.status !== 404) throw new Error(explain(res.status));
       if (!cfg) return;
 
@@ -243,6 +465,7 @@ async function sync() {
       if ((put.status === 409 || put.status === 422) && attempt < 4) continue;
       throw new Error(explain(put.status));
     }
+    await syncFiles();
     if (cfg) setStatus(`저장됨 ${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`);
   } catch (e) {
     if (cfg) setStatus(e instanceof TypeError ? '오프라인 (연결되면 자동 저장)' : `실패: ${e.message}`);
