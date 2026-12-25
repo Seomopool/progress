@@ -24,7 +24,9 @@
   li { display:flex; align-items:center; border-top:1px solid var(--line); }
   li label { display:flex; align-items:center; min-height:44px; padding-right:12px; cursor:pointer; }
   button.open { flex:1; min-width:0; min-height:44px; display:flex; align-items:center; gap:8px; border:0; padding:8px 0; color:inherit; text-align:left; white-space:normal; }
-  button.open::after { content:'›'; color:var(--sub); font-size:20px; }
+  button.grip { flex:none; width:40px; min-height:44px; border:0; padding:0; color:var(--sub); cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+  li.drag { background:var(--bg); }
+  li.drag button.grip { cursor:grabbing; }
   li span { flex:1; min-width:0; overflow-wrap:anywhere; }
   li small { color:var(--sub); font-size:13px; white-space:nowrap; }
   li time { color:var(--sub); font-size:13px; }
@@ -33,6 +35,7 @@
   form { display:flex; gap:8px; margin-top:12px; }
   form > input[type=text] { width:0; }
   details form > input { width:100% !important; }
+  input[type=date] { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-height:44px; min-width:160px; }
   input[type=text], input[type=password] { flex:1 0 auto; min-width:0; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
   button { font:inherit; color:var(--accent); background:none; border:1px solid var(--line); border-radius:8px; padding:8px 14px; cursor:pointer; white-space:nowrap; }
   button.del { border:0; color:var(--sub); min-width:44px; min-height:44px; padding:0; }
@@ -40,6 +43,12 @@
   summary { cursor:pointer; padding:8px 0; }
   details form { flex-direction:column; color:var(--text); font-size:16px; }
   .actions { display:flex; gap:8px; margin-top:12px; }
+  #bar { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line); padding:10px 16px calc(10px + env(safe-area-inset-bottom)); }
+  #bar div { max-width:608px; margin:0 auto; display:flex; align-items:center; gap:12px; }
+  #barStatus { flex:1; min-width:0; color:var(--sub); font-size:14px; overflow-wrap:anywhere; }
+  #save { background:var(--accent); border-color:var(--accent); color:var(--card); font-weight:600; min-height:44px; padding:8px 24px; }
+  #save:disabled { background:none; border-color:var(--line); color:var(--sub); cursor:default; }
+  body.linked main { padding-bottom:120px; }
   dialog { width:min(560px, calc(100vw - 24px)); max-height:calc(100dvh - 48px); overflow:auto; padding:16px; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:12px; }
   dialog::backdrop { background:rgba(0,0,0,.45); }
   dialog h3 { font-size:15px; margin:16px 0 8px; }
@@ -64,20 +73,23 @@
     <button>추가</button>
   </form>
   <details id="sync">
-    <summary>동기화: <span id="status" role="status">연결 안 됨 (이 기기에만 저장)</span></summary>
+    <summary>동기화: <span id="status">연결 안 됨 (이 기기에만 저장)</span></summary>
     <form id="connect">
       <input id="repo" type="text" placeholder="아이디/progress-data" aria-label="데이터 저장소" autocapitalize="none" autocorrect="off" spellcheck="false" required>
       <input id="token" type="password" placeholder="GitHub 토큰" aria-label="GitHub 토큰" autocomplete="off" required>
       <button>연결</button>
     </form>
     <div class="actions">
-      <button id="now" type="button">지금 동기화</button>
+      <button id="now" type="button">최신 기록 받기</button>
       <button id="disconnect" type="button">연결 해제</button>
     </div>
   </details>
 </main>
+<div id="bar" hidden><div><span id="barStatus" role="status"></span><button id="save" type="button">Save</button></div></div>
 <dialog id="detail" aria-labelledby="dTitle">
   <div class="head"><h2 id="dTitle"></h2><button id="dClose" type="button">닫기</button></div>
+  <h3><label for="dDate">완료한 날짜</label></h3>
+  <input id="dDate" type="date">
   <h3><label for="dNote">메모</label></h3>
   <textarea id="dNote" placeholder="세부사항, 헷갈린 점 등"></textarea>
   <h3>파일</h3>
@@ -91,6 +103,7 @@
 <dialog id="viewer" aria-label="사진 보기"><img id="vImg" alt=""><button id="vClose" type="button">닫기</button></dialog>
 <script>
 const KEY = 'study-progress-v2', OLD_KEY = 'study-progress-v1', CFG_KEY = 'study-progress-sync';
+const DIRTY_KEY = 'study-progress-dirty', UNSAVED = '저장하지 않은 변경 있음';
 const FILE = 'progress.json';
 const $ = id => document.getElementById(id);
 
@@ -101,7 +114,7 @@ function write(key, value) {
 }
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
 
-// 과목과 할 일을 모두 한 행으로 저장: { id, parent, text, done, del, c: 생성 시각, t: 수정 시각 }
+// 과목과 할 일을 모두 한 행으로 저장: { id, parent, text, done, del, c: 순서 (처음엔 생성 시각), t: 수정 시각 }
 // 메모와 첨부 파일도 할 일을 parent로 하는 행: id가 '할일id:note' 또는 '난수:file' (text는 메모 내용 / 파일 이름)
 // 기기끼리 합칠 때는 행마다 t가 더 최신인 쪽을 사용
 let rows = new Map((read(KEY) || []).map(r => [r.id, r]));
@@ -138,16 +151,20 @@ function today() {
   const d = new Date();
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
 }
-const childrenOf = parent => [...rows.values()].filter(r => r.parent === parent && !r.del).sort((a, b) => a.c - b.c);
+const childrenOf = parent => [...rows.values()].filter(r => r.parent === parent && !r.del).sort((a, b) => a.c - b.c || (a.id < b.id ? -1 : 1));
 
-let timer;
-function changed(delay = 1200) {
+// 변경은 이 기기에만 저장하고, GitHub에는 Save를 누를 때만 올림
+let dirty = !!read(DIRTY_KEY);
+function setDirty(value) {
+  dirty = value;
+  write(DIRTY_KEY, dirty);
+  $('save').disabled = !dirty || saving;
+}
+function changed() {
   write(KEY, [...rows.values()]);
+  setDirty(true);
   render();
-  if (!cfg) return;
-  setStatus('저장 대기 중');
-  clearTimeout(timer);
-  timer = setTimeout(sync, delay);
+  if (cfg && !running) setStatus(UNSAVED);
 }
 
 // 안에 있는 할 일, 메모, 파일까지 함께 삭제
@@ -165,7 +182,68 @@ function delButton(name, message, id) {
   return b;
 }
 
+// 할 일을 같은 과목 안의 index번째로 옮김. 앞뒤 할 일의 중간 값을 순서로 사용
+function moveTo(id, index) {
+  const others = childrenOf(rows.get(id).parent).filter(r => r.id !== id);
+  const before = others[index - 1], after = others[index];
+  if (!before && !after) return;
+  const c = !before ? after.c - 1 : !after ? before.c + 1 : (before.c + after.c) / 2;
+  if ((before && c <= before.c) || (after && c >= after.c)) { // 사이에 넣을 값이 없으면 번호를 다시 매김
+    others.splice(index, 0, rows.get(id));
+    const first = others.reduce((m, r) => Math.min(m, r.c), Infinity) - others.length;
+    others.forEach((r, i) => edit(r.id, { c: first + i }));
+  } else edit(id, { c });
+}
+
+let dragging = false;
+function gripButton(item) {
+  const grip = el('button', { type: 'button', className: 'grip', textContent: '☰' });
+  grip.dataset.grip = item.id;
+  grip.setAttribute('aria-label', item.text + ' 순서 바꾸기 (끌거나 위아래 화살표 키)');
+  grip.onkeydown = e => {
+    const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const list = childrenOf(item.parent), to = list.findIndex(r => r.id === item.id) + step;
+    if (to < 0 || to >= list.length) return;
+    moveTo(item.id, to);
+    changed();
+    document.querySelector(`[data-grip="${item.id}"]`)?.focus();
+  };
+  grip.onpointerdown = e => {
+    if (e.button || dragging) return;
+    e.preventDefault();
+    const li = grip.closest('li'), ul = li.parentNode, start = [...ul.children].indexOf(li);
+    dragging = true;
+    li.classList.add('drag');
+    const middle = node => { const b = node.getBoundingClientRect(); return b.top + b.height / 2; };
+    const move = ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (ev.clientY < 60) scrollBy(0, -12);
+      else if (ev.clientY > innerHeight - 60) scrollBy(0, 12);
+      // 끌고 있는 줄은 그대로 두고 이웃 줄을 반대편으로 옮김
+      while (li.previousElementSibling && ev.clientY < middle(li.previousElementSibling)) li.after(li.previousElementSibling);
+      while (li.nextElementSibling && ev.clientY > middle(li.nextElementSibling)) li.before(li.nextElementSibling);
+    };
+    const end = ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', end);
+      removeEventListener('pointercancel', end);
+      dragging = false;
+      const index = [...ul.children].indexOf(li);
+      if (ev.type === 'pointerup' && index !== start && !rows.get(item.id).del) { moveTo(item.id, index); changed(); }
+      else render();
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
+  };
+  return grip;
+}
+
 function render() {
+  if (dragging) return; // 끄는 동안 동기화가 끝나도 화면은 놓은 뒤에 갱신
   const focused = document.activeElement?.dataset?.subject;
   $('list').replaceChildren(...childrenOf(null).map(subject => {
     const items = childrenOf(subject.id), done = items.filter(i => i.done).length;
@@ -178,7 +256,8 @@ function render() {
       el('button', { type: 'button', className: 'open', onclick: () => openDetail(item.id) },
         el('span', { textContent: item.text }),
         el('small', { textContent: summary(item.id) }),
-        el('time', { textContent: item.done || '' }))));
+        el('time', { textContent: item.done || '' })),
+      gripButton(item)));
 
     const input = el('input', { type: 'text', placeholder: '할 일 추가', required: true,
       value: drafts[subject.id] || '', oninput: e => { drafts[subject.id] = e.target.value; } });
@@ -291,6 +370,7 @@ function openDetail(id) {
   openId = id;
   shownFiles = '';
   $('dNote').value = noteOf(id);
+  $('dDate').value = rows.get(id).done || '';
   refreshDetail();
   $('detail').showModal();
 }
@@ -301,6 +381,7 @@ function refreshDetail() {
   if (!item || item.del) return $('detail').close();
   $('dTitle').textContent = item.text;
   if (document.activeElement !== $('dNote')) $('dNote').value = noteOf(openId);
+  if (document.activeElement !== $('dDate')) $('dDate').value = item.done || '';
   const files = filesOf(openId), key = openId + files.map(f => f.id).join();
   if (key === shownFiles) return;
   shownFiles = key;
@@ -335,7 +416,14 @@ $('dNote').oninput = e => {
   const id = openId + ':note', text = e.target.value;
   if (rows.has(id)) edit(id, { text, del: false });
   else { const t = stamp(); rows.set(id, { id, parent: openId, text, done: null, del: false, c: t, t }); }
-  changed(3000);
+  changed();
+};
+// 날짜를 넣으면 완료, 지우면 미완료. 입력 중인 날짜는 무시
+$('dDate').onchange = e => {
+  const value = e.target.value;
+  if (e.target.validity.badInput || (value && !/^2\d{3}-/.test(value))) return;
+  edit(openId, { done: value || null });
+  changed();
 };
 $('dAdd').onclick = () => $('dInput').click();
 $('dInput').onchange = async e => {
@@ -362,10 +450,13 @@ $('detail').onclose = () => { openId = null; };
 $('vClose').onclick = () => $('viewer').close();
 
 /* ---------- GitHub 동기화 ---------- */
-const setStatus = text => { $('status').textContent = text; };
+const setStatus = text => { $('status').textContent = $('barStatus').textContent = text; };
 
 function showConnection() {
   $('connect').hidden = !!cfg;
+  $('bar').hidden = !cfg;
+  document.body.classList.toggle('linked', !!cfg);
+  setDirty(dirty);
   $('now').hidden = $('disconnect').hidden = !cfg;
   if (!cfg) setStatus('연결 안 됨 (이 기기에만 저장)');
 }
@@ -425,14 +516,17 @@ async function syncFiles() {
   }
 }
 
-let running = false, again = false;
-async function sync() {
+let running = false, saving = false, next = null;
+// push가 false면 최신 기록을 받아 합치기만 하고(커밋 없음), true면 저장소에도 올림
+async function sync(push) {
   if (!cfg) return;
-  if (running) { again = true; return; }
+  if (running) { next = { push: push || !!next?.push }; return; }
   running = true;
-  clearTimeout(timer);
-  setStatus('동기화 중');
+  saving = push;
+  setDirty(dirty);
+  setStatus(push ? '저장 중' : '최신 기록 확인 중');
   try {
+    let stored;
     for (let attempt = 0; ; attempt++) {
       const res = await api(`/contents/${FILE}`);
       let sha, remote = new Map();
@@ -456,54 +550,62 @@ async function sync() {
       }
       if (updated) { write(KEY, [...rows.values()]); render(); }
 
+      stored = serialize(remote);
       const text = serialize(rows);
-      if (sha && text === serialize(remote)) break;
+      if (!push || text === stored) break;
       const put = await api(`/contents/${FILE}`, { method: 'PUT',
         body: JSON.stringify({ message: `진도 ${today()}`, content: encode(text), sha }) });
-      if (put.ok) break;
+      if (put.ok) { stored = text; break; }
       // 다른 기기가 먼저 저장한 경우: 다시 받아서 합친 뒤 재시도
       if ((put.status === 409 || put.status === 422) && attempt < 4) continue;
       throw new Error(explain(put.status));
     }
-    await syncFiles();
-    if (cfg) setStatus(`저장됨 ${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`);
+    if (push) await syncFiles();
+    const waiting = (await dbAll().catch(() => [])).some(f => f.state !== 'ok' && rows.has(f.id));
+    if (!cfg) return;
+    setDirty(serialize(rows) !== stored || waiting);
+    const time = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    setStatus(dirty ? UNSAVED : `${push ? '저장됨' : '최신 상태'} ${time}`);
   } catch (e) {
-    if (cfg) setStatus(e instanceof TypeError ? '오프라인 (연결되면 자동 저장)' : `실패: ${e.message}`);
+    const reason = e instanceof TypeError ? '오프라인' : `실패: ${e.message}`;
+    if (cfg) setStatus(dirty ? `${reason} · ${UNSAVED}` : reason);
   } finally {
-    running = false;
-    if (again) { again = false; sync(); }
+    running = saving = false;
+    setDirty(dirty);
+    if (next) { const n = next; next = null; sync(n.push); }
   }
 }
 
 $('connect').onsubmit = async e => {
   e.preventDefault();
-  const next = { repo: $('repo').value.trim(), token: $('token').value.trim() };
-  if (!/^[\w.-]+\/[\w.-]+$/.test(next.repo)) return setStatus('저장소를 "아이디/저장소" 형식으로 입력하세요');
+  const entered = { repo: $('repo').value.trim(), token: $('token').value.trim() };
+  if (!/^[\w.-]+\/[\w.-]+$/.test(entered.repo)) return setStatus('저장소를 "아이디/저장소" 형식으로 입력하세요');
   setStatus('확인 중');
   try {
-    const res = await api('', {}, next);
+    const res = await api('', {}, entered);
     if (!res.ok) return setStatus(`실패: ${explain(res.status)}`);
     if (!(await res.json()).private && !confirm('공개 저장소입니다. 기록이 누구에게나 보입니다. 계속할까요?')) return showConnection();
   } catch { return setStatus('GitHub에 연결할 수 없음'); }
-  cfg = next;
+  cfg = entered;
   write(CFG_KEY, cfg);
   $('token').value = '';
   showConnection();
-  sync();
+  sync(false);
 };
-$('now').onclick = sync;
+$('now').onclick = () => sync(false);
+$('save').onclick = () => sync(true);
 $('disconnect').onclick = () => {
   if (!confirm('이 기기에서 토큰을 지울까요? 기록은 그대로 남습니다.')) return;
   cfg = null;
   localStorage.removeItem(CFG_KEY);
   showConnection();
 };
-document.addEventListener('visibilitychange', sync);
-addEventListener('online', sync);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(false); });
+addEventListener('online', () => sync(false));
 
 render();
 showConnection();
-sync();
+sync(false);
 </script>
 </body>
 </html>
