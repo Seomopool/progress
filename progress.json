@@ -47,11 +47,11 @@
  {
   "id": "4c299bb1b7e1b07a:note",
   "parent": "4c299bb1b7e1b07a",
-  "text": "- Insertion Sort\n- 백준24051: 알고리즘 수업 - 삽입 정렬1",
+  "text": "1. Insertion Sort\n- 백준24051: 알고리즘 수업 - 삽입 정렬1",
   "done": null,
   "del": false,
   "c": 1798191827072,
-  "t": 1798191895013
+  "t": 1798191959761
  },
  {
   "id": "bfdbcdc92969c86f",
