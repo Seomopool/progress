@@ -54,6 +54,15 @@
   "t": 1798191959761
  },
  {
+  "id": "9c7e58f08e934c83",
+  "parent": "dbc1dae00eab05df",
+  "text": "Set-Roster vs Set-Builder Notation",
+  "done": "2026-12-26",
+  "del": false,
+  "c": 1798262683709,
+  "t": 1798262685483
+ },
+ {
   "id": "bfdbcdc92969c86f",
   "parent": null,
   "text": "전자회로",
@@ -61,5 +70,32 @@
   "del": false,
   "c": 1798187414712,
   "t": 1798187414712
+ },
+ {
+  "id": "cb0f94717ea3d7f2",
+  "parent": "dbc1dae00eab05df",
+  "text": "Intro to Sets | Examples, Notations & Properties",
+  "done": "2026-12-26",
+  "del": false,
+  "c": 1798262669216,
+  "t": 1798262670962
+ },
+ {
+  "id": "d08bbc300f1b0396",
+  "parent": "dbc1dae00eab05df",
+  "text": "The Empty Set & Vacuous Truth",
+  "done": "2026-12-26",
+  "del": false,
+  "c": 1798262701180,
+  "t": 1798263133743
+ },
+ {
+  "id": "dbc1dae00eab05df",
+  "parent": null,
+  "text": "이산구조",
+  "done": null,
+  "del": false,
+  "c": 1798262494838,
+  "t": 1798262494838
  }
 ]
